@@ -11,6 +11,9 @@ function goalText(text: string) {
   return { mission, criteria: checks.length ? checks : [mission] };
 }
 
+const obsoleteZone =
+  /^(?:UTC\b|GMT\b|--zone\b|(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Brazil|Canada|Chile|Etc|Europe|Indian|Mexico|Pacific|US)\/)/i;
+
 export function parseStart(input: string, now: number) {
   const p: StartParams = { mission: "" };
   const [prefix, body] = split(input);
@@ -21,7 +24,7 @@ export function parseStart(input: string, now: number) {
   else if (kind === "until") {
     [p.deadline, rest] = split(tail);
     // Refuse obsolete zone syntax rather than silently scheduling in the host zone.
-    if (/^(?:UTC\b|GMT\b|[a-z_]+\/|--zone\b)/i.test(rest))
+    if (obsoleteZone.test(rest))
       throw Error("Use ISO with offset for a named zone; use -- before literal mission text");
   } else if (/^\d+$/.test(kind)) {
     p.iterations = Number(kind);
@@ -63,14 +66,15 @@ export function editPolicy(policy: Policy, op: keyof Policy, arg: string) {
 export function editLoop(s: Loop, op: string, arg: string, t: number, idle: boolean): Loop {
   if (op === "resume" || op === "wait") {
     if (!idle) throw Error("Wait for Pi to be idle");
+    const reset = s.reason === "fresh handoff" ? {} : { failures: 0, repeats: 0 };
     if (op === "resume") {
       if (s.state === "running" && !s.wake) throw Error("Already running");
-      const reset = s.reason === "fresh handoff" ? {} : { failures: 0, repeats: 0 };
       return { ...s, ...reset, state: "running", reason: "", wake: 0 };
     }
-    const wake = arg.startsWith("until ") ? deadlineAt(arg.slice(6), t, true).deadline : t + duration(arg);
+    const [when, target] = split(arg);
+    const wake = when === "until" ? deadlineAt(target, t, true).deadline : t + duration(arg);
     if (s.deadline && wake >= s.deadline - s.reserve) throw Error("Wake must precede cleanup");
-    return { ...s, wake, state: "running", reason: "" };
+    return { ...s, ...reset, wake, state: "running", reason: "" };
   }
   if (op === "delay") return { ...s, delay: arg === "0" ? 0 : duration(arg) };
   if (op === "prompt" || op === "append") {

@@ -40,6 +40,7 @@ async function sample(cwd, pkg, tmpdir) {
   child.stderr.setEncoding("utf8").on("data", (s) => (stderr += s));
   const lines = createInterface({ input: child.stdout });
   const send = (type) => child.stdin.write(JSON.stringify({ type, id: type }) + "\n");
+  let failed = false;
   try {
     send("get_state");
     for await (const line of lines) {
@@ -53,11 +54,15 @@ async function sample(cwd, pkg, tmpdir) {
         break;
       }
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+    lines.close();
     child.stdin.end();
     const [code] = await closed;
     clearTimeout(timeout);
-    assert.equal(code, 0, stderr);
+    if (!failed) assert.equal(code, 0, stderr);
   }
   assert.ok(elapsed && commands, stderr);
   for (const name of ["persistent", "skill:pi-persistent"])

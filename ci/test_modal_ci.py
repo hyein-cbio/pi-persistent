@@ -18,10 +18,11 @@ class ModalCITests(unittest.TestCase):
         self.assertEqual(image.env.call_args.args[0]["PI_OFFLINE"], "1")
         self.assertEqual([call.args for call in image.add_local_file.call_args_list], [
             (ci.ROOT / path, f"/workspace/{path}")
-            for path in ("package.json", "LICENSE", "README.md", "TESTING.md", "ci/modal_ci.py", "ci/test_modal_ci.py")
+            for path in ("package.json", "tsconfig.json", "LICENSE", "README.md", "TESTING.md", "ci/modal_ci.py", "ci/test_modal_ci.py")
         ])
-        self.assertEqual([call.args for call in image.add_local_dir.call_args_list], [
-            (ci.ROOT / path, f"/workspace/{path}") for path in ("extensions", "skills", "scripts", "test")
+        self.assertEqual([(call.args, call.kwargs) for call in image.add_local_dir.call_args_list], [
+            ((ci.ROOT / "extensions", "/workspace/extensions"), {"ignore": ["index.js", "dist"]}),
+            *[((ci.ROOT / path, f"/workspace/{path}"), {}) for path in ("skills", "scripts", "test")],
         ])
 
     def test_remote_import_skips_local_uploads(self):
@@ -47,7 +48,7 @@ class IncrementalCITests(unittest.TestCase):
             "ci/requirements.txt",
         ])
         self.assertTrue(all(call.kwargs == {"copy": True} for call in image.mock_calls[1:build]))
-        self.assertTrue(all(not call.kwargs for call in image.mock_calls[build + 1:]))
+        self.assertTrue(all(not call.kwargs.get("copy") for call in image.mock_calls[build + 1:]))
         for path in ("ci/nx/package.json", "ci/nx/install.sh"):
             image.add_local_file.assert_any_call(ci.ROOT / path, f"{ci.WORKSPACE}/{path}")
 

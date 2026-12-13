@@ -144,21 +144,35 @@ export function toolBlock(stage: Phase, name: string) {
 }
 
 let cachedZone = "",
-  formatter: Intl.DateTimeFormat;
+  resolvedZone = "UTC",
+  formatter: Intl.DateTimeFormat | undefined;
+function formatDeadline(deadline: number, zone: string) {
+  if (!formatter || zone !== cachedZone) {
+    cachedZone = zone;
+    try {
+      formatter = new Intl.DateTimeFormat("en-GB", {
+        timeZone: zone,
+        dateStyle: "short",
+        timeStyle: "medium",
+      });
+      resolvedZone = zone;
+    } catch {
+      formatter = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "UTC",
+        dateStyle: "short",
+        timeStyle: "medium",
+      });
+      resolvedZone = "UTC";
+    }
+  }
+  return `${formatter.format(deadline)} ${resolvedZone}`;
+}
 export function status(s: Loop, t: number, footer = false) {
   const format = (ms: number) => (footer && ms >= 60000 ? Math.ceil(ms / 60000) + "m" : span(ms));
-  if (s.zone !== cachedZone) {
-    formatter = new Intl.DateTimeFormat("en-GB", {
-      timeZone: s.zone,
-      dateStyle: "short",
-      timeStyle: "medium",
-    });
-    cachedZone = s.zone;
-  }
   return [
     `${s.state} ${s.reason || phase(s, t)}`,
     `#${s.attempts}${s.max ? "/" + s.max : ""}`,
-    s.deadline ? `${format(s.deadline - t)} left · ${formatter.format(s.deadline)} ${s.zone}` : "no deadline",
+    s.deadline ? `${format(s.deadline - t)} left · ${formatDeadline(s.deadline, s.zone)}` : "no deadline",
     s.goal && `goal ${s.goal.checks.filter((c) => c.evidence).length}/${s.goal.checks.length} (${s.goal.mode})`,
     s.wake > t && `wait ${format(s.wake - t)}`,
     `${s.usedTokens} tokens`,
@@ -229,7 +243,7 @@ export function modelContext(messages: AgentMessage[], key: string, s: Loop, f: 
     customType: key,
     content,
     display: false,
-    timestamp: Date.now(),
+    timestamp: t,
   });
   return { messages: keep };
 }

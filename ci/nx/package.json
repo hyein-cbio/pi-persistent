@@ -2,6 +2,6 @@
   "name": "pi-persistent-ci-tools",
   "private": true,
   "devDependencies": {
-    "nx": "latest"
+    "nx": "^24.1.1"
   }
 }

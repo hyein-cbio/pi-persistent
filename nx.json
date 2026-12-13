@@ -6,6 +6,7 @@
       "{workspaceRoot}/nx.json",
       "{workspaceRoot}/package.json",
       "{workspaceRoot}/project.json",
+      "{workspaceRoot}/tsconfig.json",
       "{workspaceRoot}/.gitignore",
       "{workspaceRoot}/.github/workflows/incremental-ci.yml",
       "{workspaceRoot}/ci/modal_ci.py",

@@ -6,7 +6,8 @@ Use Node.js LTS. Unit tests use only Node's test runner and native TypeScript st
 
 ```sh
 npm test
-npm install --no-save --package-lock=false --ignore-scripts @earendil-works/pi-coding-agent@latest
+npm install --no-save --package-lock=false --ignore-scripts @earendil-works/pi-coding-agent@^1.10.0
+npm run typecheck
 npm run test:integration
 sh ci/nx/install.sh
 npm run test:ci
@@ -52,4 +53,4 @@ An unusable or missing baseline runs all targets. An empty diff skips Modal disp
 | Dispatcher tests, SDK pin | Dispatcher |
 | `package.json`, Nx config/installer, dispatcher code, incremental workflow | All four |
 
-The worker installs `nx@latest` under `.nx/installation` separately from the package. Nx Cloud and task caching are disabled. `check-integration` and `check-package` share a single uncached Nx prerequisite, `prepare-dependencies`, which installs Pi from npm's `latest` tag and the development tools. Neither unit-only nor dispatcher-only runs require this install.
+The worker installs `nx` (24.x) under `.nx/installation` separately from the package. Nx Cloud and task caching are disabled. `check-integration` and `check-package` share a single uncached Nx prerequisite, `prepare-dependencies`, which installs Pi 1.x (`@^1.10.0`) and the development tools. Neither unit-only nor dispatcher-only runs require this install.
