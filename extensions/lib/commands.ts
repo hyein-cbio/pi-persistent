@@ -12,7 +12,7 @@ function goalText(text: string) {
 }
 
 const obsoleteZone =
-  /^(?:UTC\b|GMT\b|--zone\b|(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Brazil|Canada|Chile|Etc|Europe|Indian|Mexico|Pacific|US)\/)/i;
+  /^(?:UTC\b|GMT\b|--zone\b|(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Brazil|Canada|Chile|Etc|Europe|Indian|Mexico|Pacific|SystemV|US)\/)/i;
 
 export function parseStart(input: string, now: number) {
   const p: StartParams = { mission: "" };

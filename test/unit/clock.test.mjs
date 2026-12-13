@@ -45,7 +45,7 @@ test("local and explicit deadlines; ambiguous or named zones use the skill", (t)
   assert.equal(deadlineAt("08:00", now, true).deadline, Date.parse("2026-12-13T13:00Z"));
   assert.equal(deadlineAt("2026-12-14T08:00+09:00", now).deadline, Date.parse("2026-12-13T23:00Z"));
   assert.throws(() => deadlineAt("02:30", Date.parse("2026-03-08T05:00Z"), true));
-  for (const expr of ["tomorrow 08:00", "08:00 Asia/Seoul", "08:00 --zone America/New_York"])
+  for (const expr of ["tomorrow 08:00", "08:00 Asia/Seoul", "08:00 SystemV/PST8PDT", "08:00 --zone America/New_York"])
     assert.throws(() => start("until " + expr + " work", now));
   assert.equal(start("until 08:00 src/cli.ts fix error", now).mission, "src/cli.ts fix error");
 });

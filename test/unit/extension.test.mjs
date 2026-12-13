@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
-import persistent from "../../extensions/index.ts";
 import { entries as records } from "../../extensions/lib/entries.ts";
 import { journal, recover } from "../../extensions/lib/state.ts";
 import extension from "../../extensions/lib/controller.ts";
@@ -525,7 +525,22 @@ test("token cap ends the loop without another dispatch", async (t) => {
   assert.equal(h.prompts.length, 1);
 });
 
-test("lazy-load shell recovers from failed restore and handles in-flight session switch", async () => {
+test("lazy-load shell recovers from failed restore and handles in-flight session switch", async (t) => {
+  const schemaUrl = new URL("../../extensions/lib/schema.ts", import.meta.url).href;
+  const hooks = registerHooks({
+    load(url, context, next) {
+      if (url === schemaUrl) {
+        return {
+          format: "module",
+          shortCircuit: true,
+          source: "export const startParameters = {}; export const goalParameters = {};",
+        };
+      }
+      return next(url, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { default: persistent } = await import("../../extensions/index.ts");
   const listeners = new Map();
   const commands = new Map();
   const statuses = [];
@@ -687,7 +702,9 @@ test("wait accepts extra spaces around until and resets error backoff counters",
   assert.equal(h.state().failures, 1);
 
   await h.cmd("pause");
-  await h.cmd("wait until   01:00");
+  const target = new Date(Date.now() + 3600000);
+  const hhmm = `${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`;
+  await h.cmd(`wait until   ${hhmm}`);
   assert.equal(h.state().state, "running");
   assert.ok(h.state().wake > Date.now());
 });
