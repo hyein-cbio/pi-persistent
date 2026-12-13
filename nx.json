@@ -1,0 +1,20 @@
+{
+  "defaultBase": "main",
+  "affected": { "legacy": false },
+  "namedInputs": {
+    "ciConfig": [
+      "{workspaceRoot}/nx.json",
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/project.json",
+      "{workspaceRoot}/.gitignore",
+      "{workspaceRoot}/.github/workflows/incremental-ci.yml",
+      "{workspaceRoot}/ci/modal_ci.py",
+      "{workspaceRoot}/ci/nx/package.json",
+      "{workspaceRoot}/ci/nx/install.sh"
+    ],
+    "extension": [
+      "{workspaceRoot}/extensions/**/*",
+      "{workspaceRoot}/test/shared/**/*"
+    ]
+  }
+}

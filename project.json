@@ -1,0 +1,50 @@
+{
+  "name": "pi-persistent",
+  "targets": {
+    "check-unit": {
+      "command": "npm test",
+      "inputs": ["ciConfig", "extension", "{workspaceRoot}/test/unit/**/*"]
+    },
+    "prepare-dependencies": {
+      "command": "npm install --no-save --package-lock=false --ignore-scripts --include=dev @earendil-works/pi-coding-agent@latest && npm ls @earendil-works/pi-coding-agent --depth=0",
+      "cache": false
+    },
+    "check-integration": {
+      "dependsOn": ["prepare-dependencies"],
+      "command": "npm run test:integration",
+      "inputs": [
+        "ciConfig",
+        "extension",
+        "{workspaceRoot}/skills/**/*",
+        "{workspaceRoot}/test/integration/**/*"
+      ]
+    },
+    "check-package": {
+      "dependsOn": ["prepare-dependencies"],
+      "command": "npm run test:package",
+      "inputs": [
+        "ciConfig",
+        "extension",
+        "{workspaceRoot}/skills/**/*",
+        "{workspaceRoot}/scripts/**/*",
+        "{workspaceRoot}/test/integration/**/*"
+      ]
+    },
+    "check-dispatcher": {
+      "executor": "nx:run-commands",
+      "options": {
+        "parallel": false,
+        "commands": [
+          "python -m unittest discover -s ci -p 'test_*.py'",
+          "node --test ci/nx/affected.test.mjs"
+        ]
+      },
+      "inputs": [
+        "ciConfig",
+        "{workspaceRoot}/ci/**/*.py",
+        "{workspaceRoot}/ci/nx/affected.test.mjs",
+        "{workspaceRoot}/ci/requirements.txt"
+      ]
+    }
+  }
+}

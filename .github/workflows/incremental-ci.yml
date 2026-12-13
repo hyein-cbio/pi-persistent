@@ -1,0 +1,83 @@
+name: Nx CI on Modal
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run affected tasks or all tasks'
+        type: choice
+        options: [incremental, total]
+        default: incremental
+        required: true
+      base:
+        description: 'Incremental only: optional base commit SHA (defaults to the last successful push run on main)'
+        type: string
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  test:
+    name: Nx checks on Modal
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    env:
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+      - name: Install Modal SDK
+        run: python -m pip install -r ci/requirements.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: env.FORK_PR == 'true'
+        with:
+          node-version: 'lts/*'
+      - name: Run fork PR checks on the GitHub runner without Modal credentials
+        if: env.FORK_PR == 'true'
+        env:
+          NX_BASELINE: ${{ github.event.pull_request.base.sha }}
+          NX_DAEMON: 'false'
+          NX_NO_CLOUD: 'true'
+          PI_OFFLINE: '1'
+        run: python ci/modal_ci.py
+      - name: Find the last successful push run on main
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'incremental' && inputs.base == '')
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! base=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/incremental-ci.yml/runs" \
+            -f branch=main -f event=push -f status=success -F per_page=1 --jq '.workflow_runs[0].head_sha // ""'); then
+            echo "::warning::Cannot look up the last successful run; running all targets."
+            base=""
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Run Nx checks on Modal
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NX_MODE: ${{ inputs.mode || 'incremental' }}
+          NX_BASELINE: ${{ github.event.pull_request.base.sha || inputs.base || steps.baseline.outputs.sha }}
+        run: |
+          if [[ -z "$MODAL_TOKEN_ID" || -z "$MODAL_TOKEN_SECRET" ]]; then
+            echo "::error::MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must be set."
+            exit 1
+          fi
+          modal run ci/modal_ci.py::run_incremental --mode "$NX_MODE" --base "$NX_BASELINE"

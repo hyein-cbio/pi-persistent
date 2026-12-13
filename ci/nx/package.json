@@ -1,0 +1,7 @@
+{
+  "name": "pi-persistent-ci-tools",
+  "private": true,
+  "devDependencies": {
+    "nx": "latest"
+  }
+}
