@@ -28,9 +28,10 @@ def base_image():
 
 def add_test_sources(image):
     # No checkout metadata, locally installed dependencies, or credentials.
-    for path in ("package.json", "LICENSE", "README.md", "TESTING.md", "ci/modal_ci.py", "ci/test_modal_ci.py"):
+    for path in ("package.json", "tsconfig.json", "LICENSE", "README.md", "TESTING.md", "ci/modal_ci.py", "ci/test_modal_ci.py"):
         image = image.add_local_file(ROOT / path, f"{WORKSPACE}/{path}")
-    for path in ("extensions", "skills", "scripts", "test"):
+    image = image.add_local_dir(ROOT / "extensions", f"{WORKSPACE}/extensions", ignore=["index.js", "dist"])
+    for path in ("skills", "scripts", "test"):
         image = image.add_local_dir(ROOT / path, f"{WORKSPACE}/{path}")
     return image
 
@@ -76,7 +77,7 @@ def incremental(files: list[str] | None):
 
 
 def run_nx(files, cwd):
-    # Resolve the npm latest tag in each worker, even when Modal reuses the image.
+    # Resolve the Nx version range in each worker, even when Modal reuses the image.
     subprocess.run(["sh", "ci/nx/install.sh"], cwd=cwd, check=True)
     if files is None or any("\n" in path for path in files):
         print("Running all Nx targets.", flush=True)
@@ -115,4 +116,4 @@ def run_local(base):
 
 
 if __name__ == "__main__":
-    run_local(os.environ["NX_BASELINE"])
+    run_local(os.environ.get("NX_BASELINE", ""))

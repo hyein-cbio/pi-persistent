@@ -17,6 +17,11 @@ const cases = [
     ["package.json"],
     ["check-dispatcher", "check-integration", "check-package", "check-unit"],
   ],
+  [
+    "TypeScript config",
+    ["tsconfig.json"],
+    ["check-dispatcher", "check-integration", "check-package", "check-unit"],
+  ],
   ["extension source", ["extensions/index.ts"], ["check-integration", "check-package", "check-unit"]],
   [
     "removed integration test",

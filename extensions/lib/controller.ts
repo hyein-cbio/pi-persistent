@@ -18,7 +18,7 @@ import {
   toolBlock,
 } from "./loop.ts";
 import type { Flight, Loop, Policy, StartOptions } from "./loop.ts";
-import { history, journal, key, recover, snapshot } from "./state.ts";
+import { history, journal, recover, snapshot } from "./state.ts";
 
 type Request = { id: string; options: StartOptions; approved: boolean };
 export default function controller(
@@ -27,7 +27,8 @@ export default function controller(
   initial?: ExtensionContext,
   saved?: ReturnType<typeof entries>,
 ) {
-  const store = journal(pi);
+  const { key } = records;
+  const store = journal(pi, key);
   let now = clock(),
     ctx: ExtensionContext,
     command: ExtensionCommandContext | undefined;
@@ -56,6 +57,14 @@ export default function controller(
   function save() {
     store.write(loop, policy, now());
     show();
+  }
+  function safeSave() {
+    try {
+      save();
+    } catch (error) {
+      show();
+      ctx.ui.notify("Checkpoint storage failed: " + String(error), "error");
+    }
   }
   function account() {
     if (loop && flight) {
@@ -99,12 +108,7 @@ export default function controller(
     loop.wake = 0;
     busy(false);
     // Stopping must never be rolled back, even on a full disk.
-    try {
-      save();
-    } catch (error) {
-      show();
-      ctx.ui.notify("Checkpoint storage failed: " + String(error), "error");
-    }
+    safeSave();
     ctx.ui.notify(summary(loop, now()), pause ? "warning" : "info");
   }
 
@@ -122,7 +126,7 @@ export default function controller(
     if (boundary === "usage" && flight?.text) s.checkpoint = flight.text.slice(-3000);
     if ("settle" in decision && decision.settle && flight) {
       if (boundary === "usage") {
-        save();
+        safeSave();
         return reason;
       }
       if (boundary === "timer") {
@@ -156,7 +160,7 @@ export default function controller(
       const result = await command.newSession({
         parentSession: ctx.sessionManager.getSessionFile(),
         setup: async (sm) => {
-          sm.appendCustomEntry(key, data);
+          sm.appendCustomEntry(key, structuredClone(data));
         },
         withSession: async (next) => {
           await next.sendUserMessage("/persistent resume", { expandPromptTemplates: true });
@@ -209,6 +213,7 @@ export default function controller(
     schedule(s.active ? s.active - s.elapsed : 1000);
   }
 
+  if (initial) restore(initial, saved);
   pi.on("session_start", (_, c) => restore(c));
   pi.on("session_tree", (_, c) => restore(c));
   pi.on("session_shutdown", () => {
@@ -224,13 +229,14 @@ export default function controller(
   pi.on("message_start", ({ message }) => {
     if (message.role === "assistant") streaming = flight?.confirmed ? loop : undefined;
     if (flight && message.role === "user") halt("user input", true);
-    if (flight?.finish && message.role === "custom" && message.customType !== key) halt("another extension", true);
+    if (flight?.finish === "stop" && message.role === "custom" && message.customType !== key)
+      halt("another extension", true);
   });
   pi.on("ui_prompt_start", () => {
     if (loop?.state !== "running") return;
     if (!flight?.confirmed) return halt("waiting for user approval", true);
     loop.reason = "waiting for user approval";
-    save();
+    safeSave();
   });
   pi.on("before_agent_start", (event, c) => {
     if (event.messageType !== "custom" || event.message.customType !== key) {
@@ -267,10 +273,10 @@ export default function controller(
     if (!loop || (!flight?.confirmed && owned !== loop)) return;
     loop.usedTokens += message.usage.totalTokens;
     loop.spent = (billingUnits(loop.spent) + billingUnits(message.usage.cost.total)) / 1e9;
-    if (!flight?.confirmed) return save();
+    if (!flight?.confirmed) return safeSave();
     flight.text = assistantText(message);
     flight.finish = message.stopReason;
-    if (!guard(loop, now(), "usage") && message.stopReason === "toolUse") save();
+    if (!guard(loop, now(), "usage") && message.stopReason === "toolUse") safeSave();
   });
   pi.on("agent_settled", (event, c) => {
     streaming = undefined;
@@ -279,7 +285,7 @@ export default function controller(
         pending = undefined;
         return;
       }
-      if (pending.options.deadline && Date.now() >= pending.options.deadline) {
+      if (pending.options.deadline && now() >= pending.options.deadline) {
         pending = undefined;
         c.ui.notify("Approved deadline expired; no loop started.", "warning");
         return;
@@ -291,9 +297,9 @@ export default function controller(
     const s = loop,
       t = now();
     if (!flight?.confirmed || !s || guard(s, t, "settle", event.aborted)) return;
-    const result=finishStep(s,flight,t,event.aborted);
-    flight=undefined;
-    if(result)return halt(result.reason,result.kind==='pause');
+    const result = finishStep(s, flight, t, event.aborted);
+    flight = undefined;
+    if (result) return halt(result.reason, result.kind === "pause");
     try {
       save();
       schedule();
@@ -392,6 +398,5 @@ export default function controller(
       if (!request.approved && pending === request) pending = undefined;
     }
   }
-  if (initial) restore(initial, saved);
-  return { handleCommand, requestStart, updateGoal };
+  return { handleCommand, requestStart, updateGoal, restore };
 }

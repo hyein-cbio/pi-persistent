@@ -1,8 +1,10 @@
 import { build } from "esbuild";
-import { writeFile, mkdir } from "node:fs/promises";
-import { relative, dirname } from "node:path";
+import { writeFile, mkdir, rm } from "node:fs/promises";
+import { relative, dirname, resolve } from "node:path";
 
 import * as schemas from "../extensions/lib/schema.ts";
+
+const schemaPath = resolve("extensions/lib/schema.ts");
 
 // Pi resolves extensions/index.ts first in the checkout and index.js in the tarball.
 // Materialize JSON Schema once. A bare TypeBox import in the published shell can
@@ -23,11 +25,14 @@ const { outputFiles, metafile } = await build({
     {
       name: "static-tool-schemas",
       setup(builder) {
-        builder.onLoad({ filter: /schema\.ts$/ }, () => ({
-          contents: Object.entries(schemas)
-            .map(([name, value]) => "export const " + name + " = " + JSON.stringify(value) + ";")
-            .join("\n"),
-        }));
+        builder.onLoad({ filter: /schema\.ts$/ }, (args) => {
+          if (resolve(args.path) !== schemaPath) return null;
+          return {
+            contents: Object.entries(schemas)
+              .map(([name, value]) => "export const " + name + " = " + JSON.stringify(value) + ";")
+              .join("\n"),
+          };
+        });
       },
     },
   ],
@@ -46,6 +51,7 @@ if (
 ) {
   throw Error("Expected a standalone registration shell and one lazy controller bundle");
 }
+await rm("extensions/dist", { recursive: true, force: true });
 for (const file of outputFiles) {
   await mkdir(dirname(file.path), { recursive: true });
   await writeFile(file.path, file.contents);

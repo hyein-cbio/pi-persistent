@@ -18,6 +18,25 @@ export function split(text: string): [string, string] {
 
 export const isoDeadline = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/;
 
+function sameLocalTime(a: Date, b: Date) {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate() &&
+    a.getHours() === b.getHours() &&
+    a.getMinutes() === b.getMinutes()
+  );
+}
+
+function repeatedLatest(date: Date) {
+  const t = date.getTime();
+  const delta = (new Date(t + 10800000).getTimezoneOffset() - new Date(t - 10800000).getTimezoneOffset()) * 60000;
+  if (delta <= 0) return 0;
+  if (sameLocalTime(date, new Date(t + delta))) return t + delta;
+  if (sameLocalTime(date, new Date(t - delta))) return t;
+  return 0;
+}
+
 // Human dates and named zones belong to the skill. CLI clock times are local only.
 export function deadlineAt(time: string, now: number, local = false) {
   if (isoDeadline.test(time)) {
@@ -35,10 +54,14 @@ export function deadlineAt(time: string, now: number, local = false) {
     throw Error("Use a future ISO timestamp with offset or local HH:mm in commands");
   const [h, m] = time.split(":").map(Number);
   const date = new Date(now);
+  const today = new Date(now);
+  today.setHours(h, m, 0, 0);
+  if (repeatedLatest(today) > now) throw Error("Repeated local time; specify an ISO offset");
   if (h * 60 + m <= date.getHours() * 60 + date.getMinutes()) date.setDate(date.getDate() + 1);
   date.setHours(h, m, 0, 0);
   if (date.getHours() !== h || date.getMinutes() !== m)
     throw Error("Nonexistent local time; specify an ISO offset");
+  if (repeatedLatest(date)) throw Error("Repeated local time; specify an ISO offset");
   return { deadline: date.getTime(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone };
 }
 

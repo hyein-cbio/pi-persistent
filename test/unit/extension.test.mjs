@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { entries as records } from "../../extensions/lib/entries.ts";
-import { recover } from "../../extensions/lib/state.ts";
+import { journal, recover } from "../../extensions/lib/state.ts";
 import extension from "../../extensions/lib/controller.ts";
 
-function harness(t, { failWrite = () => false } = {}) {
+function harness(
+  t,
+  { failWrite = () => false, autoStart = true, hasUI = true, confirm = async () => true, newSession } = {},
+) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 11, 1) });
   t.mock.method(performance, "now", () => Date.now());
   const hooks = {},
@@ -13,19 +17,27 @@ function harness(t, { failWrite = () => false } = {}) {
     markers = [],
     statuses = [],
     busy = [],
-    notices = [];
+    notices = [],
+    userMessages = [];
   let idle = true,
     aborted = 0;
   const ctx = {
     model: { id: "fake" },
+    hasUI,
     isIdle: () => idle,
     hasPendingMessages: () => false,
     abort() {
       aborted++;
       idle = true;
     },
-    sessionManager: { getLeafId: () => entries.at(-1)?.id, getEntry: (id) => entries[Number(id)] },
+    ...(newSession ? { newSession } : {}),
+    sessionManager: {
+      getLeafId: () => entries.at(-1)?.id,
+      getEntry: (id) => entries[Number(id)],
+      getSessionFile: () => "/tmp/session.jsonl",
+    },
     ui: {
+      confirm,
       setStatus(_, value) {
         statuses.push(value);
       },
@@ -35,7 +47,7 @@ function harness(t, { failWrite = () => false } = {}) {
     },
   };
   const emit = (name, event = {}) => hooks[name](event, ctx);
-  const { handleCommand, updateGoal } = extension(
+  const { handleCommand, requestStart, updateGoal } = extension(
     {
       events: {
         emit(name, data) {
@@ -60,8 +72,13 @@ function harness(t, { failWrite = () => false } = {}) {
       sendMessage(message) {
         idle = false;
         markers.push({ role: "custom", ...message });
-        emit("before_agent_start", { messageType: "custom", message });
-        prompts.push(emit("context", { messages: markers }).messages.at(-1).content);
+        if (autoStart) {
+          emit("before_agent_start", { messageType: "custom", message });
+          prompts.push(emit("context", { messages: markers }).messages.at(-1).content);
+        }
+      },
+      sendUserMessage(text, options) {
+        userMessages.push({ text, options });
       },
     },
     records,
@@ -80,13 +97,16 @@ function harness(t, { failWrite = () => false } = {}) {
     emit("agent_settled", { aborted: stopReason === "aborted" });
   }
   return {
+    ctx,
     emit,
     cmd: (args) => handleCommand(args, ctx),
+    requestStart: (params, signal) => requestStart(params, ctx, signal),
     updateGoal,
     settle,
     prompts,
     busy,
     notices,
+    userMessages,
     aborts: () => aborted,
     state: () => recover(records(ctx)).loop,
     entries,
@@ -503,4 +523,309 @@ test("token cap ends the loop without another dispatch", async (t) => {
   h.tick(0);
   assert.equal(h.state().reason, "token limit");
   assert.equal(h.prompts.length, 1);
+});
+
+test("lazy-load shell recovers from failed restore and handles in-flight session switch", async (t) => {
+  const schemaUrl = new URL("../../extensions/lib/schema.ts", import.meta.url).href;
+  const hooks = registerHooks({
+    load(url, context, next) {
+      if (url === schemaUrl) {
+        return {
+          format: "module",
+          shortCircuit: true,
+          source: "export const startParameters = {}; export const goalParameters = {};",
+        };
+      }
+      return next(url, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { default: persistent } = await import("../../extensions/index.ts");
+  const listeners = new Map();
+  const commands = new Map();
+  const statuses = [];
+  const pi = {
+    events: { emit() {} },
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, []);
+      listeners.get(name).push(fn);
+    },
+    registerCommand(name, cmd) {
+      commands.set(name, cmd);
+    },
+    registerTool() {},
+    appendEntry() {},
+  };
+  persistent(pi);
+  const fire = async (name, ctx) => {
+    for (const fn of [...(listeners.get(name) ?? [])]) await fn({}, ctx);
+  };
+  const makeCtx = (list) => ({
+    sessionManager: {
+      getLeafId: () => list.at(-1)?.id,
+      getEntry: (id) => list.find((e) => e.id === id),
+    },
+    ui: {
+      setStatus(_, value) {
+        statuses.push(value);
+      },
+      notify() {},
+    },
+  });
+  const broken = makeCtx([
+    {
+      id: "0",
+      type: "custom",
+      customType: records.key,
+      data: { v: 2, checkedAt: Date.now(), loop: { state: "paused", attempts: 1, reason: "x", usedTokens: 0 } },
+    },
+  ]);
+  await assert.rejects(() => fire("session_start", broken), /Incomplete persistent checkpoint/);
+  assert.equal(listeners.get("session_start").length, 1, "failed load must not leak duplicate listeners");
+
+  const healthy = makeCtx([
+    {
+      id: "0",
+      type: "custom",
+      customType: records.key,
+      data: {
+        v: 2,
+        checkedAt: Date.now(),
+        policy: { rule: [], guide: [] },
+        loop: {
+          mission: "recovered",
+          deadline: 0,
+          durationMs: 0,
+          zone: "UTC",
+          originalExpression: "",
+          max: 5,
+          fresh: false,
+          delay: 0,
+          timeout: 0,
+          cost: 0,
+          tokens: 0,
+          active: 0,
+          explicitReserve: 0,
+          reserve: 0,
+          state: "running",
+          reason: "",
+          wake: 0,
+          attempts: 1,
+          failures: 0,
+          repeats: 0,
+          usedTokens: 0,
+          spent: 0,
+          elapsed: 0,
+          checkpoint: "",
+          drained: false,
+          rotate: false,
+        },
+      },
+    },
+  ]);
+  const empty = makeCtx([]);
+  await Promise.all([fire("session_start", healthy), fire("session_tree", empty)]);
+  assert.equal(statuses.at(-1), undefined);
+  assert.equal(listeners.get("session_start").length, 2);
+});
+
+test("unconfirmed flight enforces 30s timeout and aborts mismatched or paused starts", async (t) => {
+  const h = harness(t, { autoStart: false });
+  await h.cmd("3 async work");
+  h.tick(0);
+  assert.equal(h.markers.length, 1);
+  assert.equal(h.state().attempts, 0);
+  // Mismatched dispatchId is aborted without confirming.
+  h.emit("before_agent_start", {
+    messageType: "custom",
+    message: { customType: records.key, details: { dispatchId: "wrong" } },
+  });
+  assert.equal(h.aborts(), 1);
+  assert.equal(h.state().attempts, 0);
+  // Never confirms within 30s -> pauses.
+  h.tick(30000);
+  assert.equal(h.state().reason, "turn did not start");
+
+  await h.cmd("resume");
+  h.tick(0);
+  const dispatched = h.markers.at(-1);
+  await h.cmd("pause");
+  const abortsBefore = h.aborts();
+  h.emit("before_agent_start", { messageType: "custom", message: dispatched });
+  assert.equal(h.aborts(), abortsBefore + 1);
+  assert.equal(h.state().attempts, 0);
+});
+
+test("requestStart validates bounds, UI/abort, input cancellation, and monotonic deadline expiry", async (t) => {
+  const h = harness(t, { confirm: async () => true });
+  h.ctx.hasUI = false;
+  await assert.rejects(() => h.requestStart({ mission: "unbounded" }), /Specify a deadline/);
+  assert.equal(await h.requestStart({ mission: "bounded", iterations: 1 }), false);
+  h.ctx.hasUI = true;
+
+  const ac = new AbortController();
+  ac.abort();
+  assert.equal(await h.requestStart({ mission: "aborted", iterations: 1 }, ac.signal), false);
+
+  // Input cancels queued approval before agent_settled.
+  assert.equal(await h.requestStart({ mission: "cancel me", iterations: 1 }), true);
+  h.emit("input", { source: "interactive" });
+  h.emit("agent_settled", { aborted: false });
+  assert.equal(h.userMessages.length, 0);
+
+  // Deadline expiry uses anchored clock even if wall clock rolls back.
+  let mono = Date.now();
+  t.mock.method(performance, "now", () => mono);
+  const deadline = new Date(Date.now() + 5000).toISOString();
+  assert.equal(await h.requestStart({ mission: "expire me", deadline }), true);
+  mono += 6000;
+  t.mock.timers.setTime(Date.now() - 4000);
+  h.emit("agent_settled", { aborted: false });
+  assert.equal(h.userMessages.length, 0);
+  assert.match(h.notices.at(-1), /Approved deadline expired/);
+});
+
+test("wait accepts extra spaces around until and resets error backoff counters", async (t) => {
+  const h = harness(t);
+  await h.cmd("for 4h task");
+  for (let i = 0; i < 3; i++) {
+    h.tick(i === 0 ? 0 : 5000 * 2 ** (i - 1));
+    h.settle("", "error");
+  }
+  assert.equal(h.state().state, "paused");
+  assert.equal(h.state().failures, 3);
+  await h.cmd("wait 10s");
+  assert.equal(h.state().failures, 0);
+  h.tick(10000);
+  h.settle("", "error");
+  assert.equal(h.state().state, "running");
+  assert.equal(h.state().failures, 1);
+
+  await h.cmd("pause");
+  const target = new Date(Date.now() + 3600000);
+  const hhmm = `${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`;
+  await h.cmd(`wait until   ${hhmm}`);
+  assert.equal(h.state().state, "running");
+  assert.ok(h.state().wake > Date.now());
+});
+
+test("recover clones nested state, journal handles cleared fields, and history preserves checkpoints across deltas", async (t) => {
+  const h = harness(t);
+  await h.cmd("goal deliver :: check one :: check two");
+  h.tick(0);
+  h.updateGoal(1, "proof");
+  h.settle("verified step 1");
+  await h.cmd("pause");
+  await h.cmd("history");
+  const lines = h.notices.at(-1).split("\n");
+  assert.match(lines.at(-1), /paused paused by user.*verified step 1/);
+
+  // Recovered objects must not alias SessionManager entries.
+  const restored = recover(records(h.ctx));
+  restored.policy.rule.push("MUTATED");
+  restored.loop.goal.checks[0].criterion = "MUTATED";
+  const again = recover(records(h.ctx));
+  assert.deepEqual(again.policy.rule, []);
+  assert.equal(again.loop.goal.checks[0].criterion, "check one");
+
+  // Malformed custom entry data is ignored by entries().
+  h.entries.push({ id: String(h.entries.length), parentId: h.entries.at(-1).id, type: "custom", customType: records.key, data: null });
+  assert.equal(recover(records(h.ctx)).loop.mission, "deliver");
+
+  // Clearing an optional field writes a full snapshot so JSON round-trip cannot resurrect it.
+  const rows = [];
+  const store = journal({ appendEntry: (_, data) => rows.push(JSON.parse(JSON.stringify(data))) }, records.key);
+  const policy = { rule: [], guide: [] };
+  store.write(restored.loop, policy, 1);
+  store.write({ ...restored.loop, goal: undefined }, policy, 2);
+  assert.ok(rows.at(-1).policy, "clearing an optional field must write a full snapshot");
+  assert.equal(recover([...rows].reverse()).loop.goal, undefined);
+});
+
+test("disk errors during event saves do not throw, late usage accounts after halt, and invalid zone falls back to UTC", async (t) => {
+  let fail = false;
+  const h = harness(t, { failWrite: () => fail });
+  await h.cmd("for 1h work");
+  h.tick(0);
+  h.emit("message_start", { message: { role: "assistant" } });
+  fail = true;
+  assert.doesNotThrow(() => h.emit("ui_prompt_start"));
+  assert.match(h.notices.at(-1), /Checkpoint storage failed/);
+  assert.doesNotThrow(() =>
+    h.emit("message_end", {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "mid" }],
+        usage: { totalTokens: 5, cost: { total: 0.1 } },
+        stopReason: "toolUse",
+      },
+    }),
+  );
+  // Benign custom message after toolUse does not halt the loop.
+  h.emit("message_start", { message: { role: "custom", customType: "other:note" } });
+  assert.equal(h.state().state, "running");
+  fail = false;
+
+  // Custom message from another extension after stop pauses the loop.
+  h.emit("message_end", {
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      usage: { totalTokens: 0, cost: { total: 0 } },
+      stopReason: "stop",
+    },
+  });
+  h.emit("message_start", { message: { role: "custom", customType: "other:followup" } });
+  assert.equal(h.state().reason, "another extension");
+  h.ctx.abort();
+  await h.cmd("resume");
+  h.tick(0);
+
+  // Late message_end after pause still accounts usage.
+  h.emit("message_start", { message: { role: "assistant" } });
+  await h.cmd("pause");
+  h.emit("message_end", {
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "late" }],
+      usage: { totalTokens: 7, cost: { total: 0.05 } },
+      stopReason: "aborted",
+    },
+  });
+  assert.equal(h.state().usedTokens, 12);
+
+  // Invalid persisted zone falls back to UTC without crashing restore().
+  const bad = { ...h.state(), zone: "Invalid/Zone" };
+  h.entries.push({
+    id: String(h.entries.length),
+    parentId: h.entries.at(-1).id,
+    type: "custom",
+    customType: records.key,
+    data: { v: 2, checkedAt: Date.now(), policy: { rule: [], guide: [] }, loop: bad },
+  });
+  assert.doesNotThrow(() => h.emit("session_tree"));
+  await h.cmd("status");
+  assert.match(h.notices.at(-1), /UTC/);
+});
+
+test("fresh rotation pauses cleanly on newSession error or cancelled switch", async (t) => {
+  let mode = "error";
+  const h = harness(t, {
+    newSession: async () => {
+      if (mode === "error") throw Error("session write failed");
+      return { cancelled: true };
+    },
+  });
+  await h.cmd("2 --fresh rotate");
+  h.tick(0);
+  await new Promise((r) => setImmediate(r));
+  assert.match(h.state().reason, /session write failed/);
+  assert.equal(h.state().state, "paused");
+
+  mode = "cancel";
+  await h.cmd("resume");
+  h.tick(0);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.state().reason, "session switch cancelled");
+  assert.equal(h.state().state, "paused");
 });

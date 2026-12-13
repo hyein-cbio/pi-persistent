@@ -6,7 +6,7 @@
       "inputs": ["ciConfig", "extension", "{workspaceRoot}/test/unit/**/*"]
     },
     "prepare-dependencies": {
-      "command": "npm install --no-save --package-lock=false --ignore-scripts --include=dev @earendil-works/pi-coding-agent@latest && npm ls @earendil-works/pi-coding-agent --depth=0",
+      "command": "npm install --no-save --package-lock=false --ignore-scripts --include=dev @earendil-works/pi-coding-agent@^1.10.0 && npm ls @earendil-works/pi-coding-agent --depth=0",
       "cache": false
     },
     "check-integration": {
@@ -21,7 +21,7 @@
     },
     "check-package": {
       "dependsOn": ["prepare-dependencies"],
-      "command": "npm run test:package",
+      "command": "npm run typecheck && npm run test:package",
       "inputs": [
         "ciConfig",
         "extension",

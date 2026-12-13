@@ -7,11 +7,28 @@ type Engine = ReturnType<typeof import("./lib/controller.ts").default>;
 export default function persistent(pi: ExtensionAPI) {
   // Share one in-flight import per Pi runtime. Never share session state across replacements.
   let engine: Promise<Engine> | undefined;
+  let ready = false;
   function load(ctx: ExtensionContext, saved = entries(ctx)) {
-    return (engine ??= import("./lib/controller.ts").then((module) => module.default(pi, entries, ctx, saved)));
+    return (engine ??= import("./lib/controller.ts")
+      .then((module) => {
+        const instance = module.default(pi, entries, ctx, saved);
+        ready = true;
+        return instance;
+      })
+      .catch((error) => {
+        engine = undefined;
+        throw error;
+      }));
   }
   async function restoreIfNeeded(_event: unknown, ctx: ExtensionContext) {
-    if (engine) return;
+    if (ready) return;
+    if (engine) {
+      const loaded = await engine.catch(() => undefined);
+      if (loaded) {
+        loaded.restore(ctx);
+        return;
+      }
+    }
     const branch = entries(ctx);
     const first = branch.next().value;
     if (!first?.loop || first.loop.state === "stopped") return;
