@@ -13,6 +13,9 @@ import {
   modelContext,
   normalize,
   phase,
+  preflight,
+  windowHistory,
+  workEstimate,
   status,
   summary,
   toolBlock,
@@ -35,7 +38,8 @@ export default function controller(
   let policy: Policy = { rule: [], guide: [] },
     loop: Loop | undefined,
     flight: Flight | undefined,
-    streaming: Loop | undefined;
+    streaming: Loop | undefined,
+    cancelling: Loop | undefined;
   let pending: Request | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false,
     rotating = false,
@@ -78,6 +82,7 @@ export default function controller(
     pending = undefined;
     flight = undefined;
     streaming = undefined;
+    cancelling = undefined;
     command = undefined;
     busy(false);
     store.reset();
@@ -101,7 +106,11 @@ export default function controller(
     if (!loop) return;
     clearTimeout(timer);
     account();
-    if (abort && flight && !ctx.isIdle()) ctx.abort();
+    if (abort && flight && !ctx.isIdle()) {
+      cancelling = loop;
+      loop.cancellation = "requested";
+      ctx.abort();
+    }
     flight = undefined;
     loop.state = pause ? "paused" : "stopped";
     loop.reason = reason;
@@ -181,15 +190,19 @@ export default function controller(
       if (!flight.confirmed && elapsed >= 30000) return halt("turn did not start", true, true);
       return schedule(Math.min(s.timeout ? s.timeout - elapsed : Infinity, s.active ? s.active - s.elapsed : Infinity));
     }
-    const stage = phase(s, t);
+    let stage = phase(s, t);
     if (stage === "work" && s.wake > t)
       return schedule(Math.min(s.wake - t, s.deadline ? s.deadline - s.reserve - t : Infinity));
     if (stage === "drain" && s.drained) return schedule(s.deadline - s.reserve / 3 - t);
     if (!ctx.isIdle() || ctx.hasPendingMessages()) return halt("other work pending", true);
     if (!ctx.model) return halt("select a model first", true);
+    const overrun = preflight(s);
+    if (overrun) return halt(overrun, true);
+    const earlyDrain = stage === "work" && !!s.deadline && s.deadline - s.reserve - t < workEstimate(s);
+    if (earlyDrain) stage = "drain";
     if (stage === "work" && s.rotate) return rotate(s);
     // Persist before dispatch; charge the iteration only when the matching prompt starts.
-    commit({ ...s, wake: 0, rotate: false });
+    commit({ ...s, earlyDrain: s.earlyDrain || earlyDrain, wake: 0, rotate: false });
     const id = crypto.randomUUID();
     flight = {
       id,
@@ -246,9 +259,22 @@ export default function controller(
     ctx = c;
     const id = (event.message.details as { dispatchId?: string })?.dispatchId;
     if (!flight || loop?.state !== "running" || flight.id !== id) return c.abort();
-    if (guard(loop, now(), "start") || flight.confirmed) return;
+    const t = now();
+    if (flight.confirmed) return c.abort();
+    if (guard(loop, t, "start")) return;
+    // A delayed callback may beat the watchdog after sleep or a blocked event loop.
+    if (t - flight.dispatched >= 30000) {
+      c.abort();
+      return halt("turn did not start", true);
+    }
     try {
-      commit({ ...loop, attempts: loop.attempts + 1 });
+      // A crash after this write leaves a durable warning even without message_end.
+      flight.stage = phase(loop, t);
+      flight.deadline = loop.deadline;
+      flight.reserve = loop.reserve;
+      flight.verifyPrior = loop.uncertain;
+      commit({ ...loop, attempts: loop.attempts + 1, uncertain: true, cancellation: "" });
+      cancelling = undefined;
       flight.confirmed = true;
     } catch (error) {
       c.abort();
@@ -264,14 +290,19 @@ export default function controller(
   pi.on("context", (event) => {
     if (!flight?.confirmed || !loop) return;
     const t = now();
-    if (!guard(loop, t, "context")) return modelContext(event.messages, key, loop, flight, policy, t);
+    if (guard(loop, t, "context")) return;
+    const overrun = preflight(loop);
+    if (overrun) return halt(overrun, true, true);
+    return modelContext(event.messages, key, loop, flight, policy, t);
   });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     const owned = streaming;
     streaming = undefined;
     if (!loop || (!flight?.confirmed && owned !== loop)) return;
-    loop.usedTokens += message.usage.totalTokens;
+    loop.lastTokens = message.usage.totalTokens;
+    loop.lastCost = message.usage.cost.total;
+    loop.usedTokens += loop.lastTokens;
     loop.spent = (billingUnits(loop.spent) + billingUnits(message.usage.cost.total)) / 1e9;
     if (!flight?.confirmed) return safeSave();
     flight.text = assistantText(message);
@@ -280,6 +311,11 @@ export default function controller(
   });
   pi.on("agent_settled", (event, c) => {
     streaming = undefined;
+    if (cancelling && cancelling === loop) {
+      cancelling.cancellation = "settled";
+      cancelling = undefined;
+      safeSave();
+    }
     if (pending) {
       if (!pending.approved || event.aborted || closed || c.hasPendingMessages()) {
         pending = undefined;
@@ -297,6 +333,10 @@ export default function controller(
     const s = loop,
       t = now();
     if (!flight?.confirmed || !s || guard(s, t, "settle", event.aborted)) return;
+    if (!event.aborted && !s.reason && flight.finish === "stop") {
+      // Cleanup cannot establish that side effects from interrupted work were reconciled.
+      s.uncertain = !!flight.verifyPrior && (flight.stage !== "work" || /\[PAUSE\]$/.test(flight.text));
+    }
     const result = finishStep(s, flight, t, event.aborted);
     flight = undefined;
     if (result) return halt(result.reason, result.kind === "pause");
@@ -325,6 +365,7 @@ export default function controller(
       const [op, arg] = split(args),
         notify = (text: string) => c.ui.notify(text, "info");
       if (op === "help") return notify(help);
+      if (op === "windows") return notify(loop ? windowHistory(loop) : "No loop in this branch");
       if (op === "history") return notify(history(records(c)));
       if (op === "rule" || op === "guide") {
         const next = editPolicy(policy, op, arg);
@@ -343,8 +384,11 @@ export default function controller(
         return halt(op === "stop" ? "stopped by user" : "paused by user", op === "pause", true);
       }
       const idle = !flight && c.isIdle() && !c.hasPendingMessages();
-      if (
-        ["resume", "wait", "delay", "prompt", "append", "extend", "time"].includes(op) ||
+      if (op === "renew") {
+        if (!loop || pending) throw Error("No renewable loop or a start is pending");
+        commit(editLoop(loop, op, arg, t, idle));
+      } else if (
+        ["resume", "preflight", "wait", "delay", "prompt", "append", "extend", "time"].includes(op) ||
         (op === "until" && !split(arg)[1])
       ) {
         if (!loop || loop.state === "stopped") throw Error("No open loop");

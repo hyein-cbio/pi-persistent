@@ -17,6 +17,9 @@ export const startParameters = Type.Object(
     deadline: Type.Optional(Type.String({ description: "Future ISO timestamp with Z or numeric offset" })),
     iterations: Type.Optional(Type.Integer({ minimum: 1 })),
     fresh: Type.Optional(Type.Boolean()),
+    preflight: Type.Optional(
+      Type.Boolean({ description: "Pause if repeating the last model request would exceed remaining tokens or cost." }),
+    ),
     delay: Type.Optional(interval),
     reserve: Type.Optional(interval),
     timeout: Type.Optional(interval),

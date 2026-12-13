@@ -323,6 +323,135 @@ test("improve mode keeps working, supports reopening, and resets evidence on edi
   assert.match(h.updateGoal(), /new task/);
 });
 
+test("three timed work samples can admit cleanup early, never expand tool access", async (t) => {
+  const h = harness(t);
+  await h.cmd("for 1m --reserve 15s mission");
+  for (const ms of [12000, 13000, 14000]) {
+    h.tick(0);
+    h.tick(ms);
+    h.settle("step " + ms);
+  }
+  h.tick(0);
+  assert.match(h.prompts[3], /DRAIN/);
+  assert.equal(h.emit("tool_call", { toolName: "bash" }).block, true);
+  h.settle("verified");
+  h.tick(15999);
+  assert.equal(h.prompts.length, 4);
+  h.tick(1);
+  assert.match(h.prompts[4], /FINAL/);
+  h.settle("summary");
+  assert.equal(h.state().reason, "reported");
+  await h.cmd("renew 2m");
+  h.tick(0);
+  assert.doesNotMatch(h.prompts[5], /DRAIN|FINAL|interrupted/);
+  assert.deepEqual(h.state().workTimes, []);
+});
+
+test("renew preserves evidence and budgets across reload; no implicit renewal", async (t) => {
+  const h = harness(t);
+  await h.cmd("goal for 1m --delay 2m --tokens 20 --max 5 fix :: one :: two");
+  h.tick(0);
+  h.updateGoal(1, "test passed");
+  h.settle("checkpoint one");
+  await h.cmd("renew 1h");
+  assert.match(h.notices.at(-1), /Renew only/);
+  h.tick(60000);
+  assert.equal(h.state().reason, "deadline");
+  h.emit("session_start");
+  await h.cmd("resume");
+  h.tick(0);
+  assert.equal(h.prompts.length, 1);
+  await h.cmd("renew until 2026-12-01T00:10:00Z");
+  assert.equal(h.state().deadline, Date.parse("2026-12-01T00:10:00Z"));
+  assert.equal(h.state().attempts, 1);
+  assert.equal(h.state().spent, 0.2);
+  h.tick(0);
+  assert.match(h.prompts[1], /test passed/);
+  assert.match(h.prompts[1], /checkpoint one/);
+  h.settle("second window");
+  assert.equal(h.state().reason, "token limit");
+  await h.cmd("windows");
+  assert.equal(h.notices.at(-1).match(/10 tokens/g).length, 2);
+  await h.cmd("renew 1h");
+  assert.equal(h.state().state, "stopped");
+});
+
+test("renew refuses depleted cumulative limits even if deadline won precedence", async (t) => {
+  const h = harness(t);
+  await h.cmd("for 1m --max 1 task");
+  h.tick(0);
+  h.tick(60000);
+  h.settle("late", "aborted");
+  await h.cmd("renew 1h");
+  assert.match(h.notices.at(-1), /iteration limit/);
+  assert.equal(h.state().windows.length, 1);
+});
+
+test("cancellation settlement does not prove external effects; warn on resume and crash recovery", async (t) => {
+  const h = harness(t);
+  await h.cmd("5 --timeout 2s task");
+  h.tick(0);
+  h.tick(2000);
+  assert.equal(h.state().cancellation, "requested");
+  h.settle("late", "aborted");
+  assert.equal(h.state().cancellation, "settled");
+  assert.equal(h.state().uncertain, true);
+  await h.cmd("resume");
+  h.tick(0);
+  assert.match(h.prompts[1], /Verify actual results/);
+  h.settle("checked");
+  h.tick(0);
+  assert.doesNotMatch(h.prompts[2], /Verify actual results/);
+  h.emit("session_start");
+  h.ctx.isIdle = () => true;
+  await h.cmd("resume");
+  h.tick(0);
+  assert.match(h.prompts[3], /Verify actual results/);
+});
+
+test("preflight pauses before dispatch, accepts exact fits and never resets hard caps", async (t) => {
+  const h = harness(t);
+  await h.cmd("5 --tokens 20 --cost 0.39 --preflight task");
+  h.tick(0);
+  h.settle("one");
+  h.tick(0);
+  assert.equal(h.state().reason, "estimated cost overrun");
+  assert.equal(h.state().attempts, 1);
+  await h.cmd("preflight off");
+  await h.cmd("resume");
+  h.tick(0);
+  h.settle("two");
+  assert.equal(h.state().reason, "token limit");
+  await h.cmd("3 --tokens 20 --cost 0.4 --preflight exact");
+  h.tick(0);
+  h.settle("one");
+  h.tick(0);
+  assert.equal(h.state().attempts, 2);
+});
+
+test("preflight also checks a continuation after tool use", async (t) => {
+  const h = harness(t);
+  await h.cmd("3 --tokens 15 --preflight task");
+  h.tick(0);
+  h.emit("message_end", {
+    message: { role: "assistant", content: [], stopReason: "toolUse", usage: { totalTokens: 10, cost: { total: 0 } } },
+  });
+  h.emit("context", { messages: [] });
+  assert.equal(h.state().reason, "estimated token overrun");
+  assert.equal(h.aborts(), 1);
+});
+
+test("late matching start cannot race the dispatch watchdog", async (t) => {
+  const h = harness(t, { autoStart: false });
+  await h.cmd("3 task");
+  h.tick(0);
+  t.mock.timers.setTime(Date.now() + 30000);
+  h.emit("before_agent_start", { messageType: "custom", message: h.markers[0] });
+  assert.equal(h.aborts(), 1);
+  assert.equal(h.state().reason, "turn did not start");
+  assert.equal(h.state().attempts, 0);
+});
+
 test("delay cannot skip drain, report or hard deadline", async (t) => {
   const h = harness(t);
   await h.cmd("for 1m --delay 2m --reserve 15s mission");

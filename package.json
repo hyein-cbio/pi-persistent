@@ -1,6 +1,6 @@
 {
   "name": "@hyein-cbio/pi-persistent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Time-aware autonomous work loops with checkpointing and safe deadlines for Pi.",
   "license": "MIT",
   "repository": {

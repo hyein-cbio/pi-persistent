@@ -21,6 +21,12 @@ Interpret the user's request in their language. The model translates intent; the
 - Only when asked to keep improving after success, include `criteria`, a time bound and `continueAfterGoal: true`. Ask if the two policies are ambiguous.
 - During an owned goal iteration, use `persistent_goal({})` to inspect checks. Record each verified result with `criterion` (1-based) and `evidence` (e.g. test command, actual output and relevant file). Reopen invalid checks with `reopen: true`. Never use the fact a deadline elapsed as evidence. These are self-reported checks, not an independent audit. Do not start another loop.
 
+## Recovery and budget checks
+
+- If the user asks for a conservative usage check, set `preflight: true` alongside the requested token or cost limit. This estimates the next request from the last one, not a provider-side cap. The controller may begin read-only cleanup early when another work step is unlikely to fit.
+- On an interrupted iteration, verify external side effects before repeating operations. Pi settling does not confirm external cancellation. Pause if the result is uncertain.
+- For a new window of an expired or reported mission, show the user `/persistent windows` and `/persistent renew 2h` or `/persistent renew until ISO_TIMESTAMP`. Renewal requires explicit authorization and preserves cumulative limits. Do not silently replace it with a new loop.
+
 ## Examples
 
 - “최대 2시간 동안 빌드와 테스트가 모두 통과할 때까지 반복하고 성공하면 멈춰” → `{"duration":"2h","mission":"빌드와 테스트 실패 수정","criteria":["빌드 통과","테스트 통과"]}`.

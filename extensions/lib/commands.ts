@@ -1,9 +1,9 @@
 import { deadlineAt, duration, split } from "./clock.ts";
-import { normalize, windowFor, type Loop, type Policy } from "./loop.ts";
+import { evaluate, normalize, windowFor, type Loop, type Policy } from "./loop.ts";
 import type { StartParams } from "./schema.ts";
 
 export const help =
-  "/persistent [goal] [for 2h | until HH:mm | until ISO | N] [--fresh] [--delay 5m] mission\n/persistent goal [for 2h] mission :: check 1 :: check 2\n/persistent for 2h --goal mission\nstatus · history · pause · resume · wait 5m · extend 30m · time 2h · until 09:00 · delay 0 · prompt · append · rule · guide · stop";
+  "/persistent [goal] [for 2h | until HH:mm | until ISO | N] [--fresh] [--preflight] [--delay 5m] mission\n/persistent goal [for 2h] mission :: check 1 :: check 2\n/persistent for 2h --goal mission\nstatus · history · windows · renew 2h · renew until HH:mm · preflight on|off · pause · resume · wait 5m · extend 30m · time 2h · until 09:00 · delay 0 · prompt · append · rule · guide · stop";
 
 function goalText(text: string) {
   const [mission, ...checks] = text.split(/(?:^|\s+)::(?=\s|$)/).map((x) => x.trim());
@@ -34,8 +34,8 @@ export function parseStart(input: string, now: number) {
     const [flag, args] = split(rest);
     rest = args;
     if (flag === "--") break;
-    if (flag === "--fresh") {
-      p.fresh = true;
+    if (flag === "--fresh" || flag === "--preflight") {
+      p[flag === "--fresh" ? "fresh" : "preflight"] = true;
       continue;
     }
     if (flag === "--goal" && !goal) {
@@ -64,6 +64,27 @@ export function editPolicy(policy: Policy, op: keyof Policy, arg: string) {
 }
 
 export function editLoop(s: Loop, op: string, arg: string, t: number, idle: boolean): Loop {
+  if (op === "renew") {
+    if (!idle) throw Error("Wait for Pi to be idle");
+    const expired = s.state === "paused" && s.deadline && t >= s.deadline;
+    if (!expired && !(s.state === "stopped" && ["deadline", "reported"].includes(s.reason)))
+      throw Error("Renew only an expired or reported window");
+    const [kind, rest] = split(arg);
+    const next = kind === "until" ? editLoop(s, "until", rest, t, idle) : editLoop(s, "time", arg, t, idle);
+    const limit = evaluate(next, t);
+    if (limit) throw Error("Cannot renew: " + limit.reason);
+    const windows = s.windows.slice(-9);
+    windows[windows.length - 1] = { ...windows.at(-1)!, deadline: s.deadline };
+    windows.push({ started: t, attempts: s.attempts, tokens: s.usedTokens, spent: s.spent });
+    return {
+      ...next, windows, state: "running", reason: "", wake: 0, failures: 0, repeats: 0,
+      rotate: s.fresh, workTimes: [], originalExpression: "renew " + arg,
+    };
+  }
+  if (op === "preflight") {
+    if (arg !== "on" && arg !== "off") throw Error("Use preflight on or off");
+    return { ...s, preflight: arg === "on" };
+  }
   if (op === "resume" || op === "wait") {
     if (!idle) throw Error("Wait for Pi to be idle");
     const reset = s.reason === "fresh handoff" ? {} : { failures: 0, repeats: 0 };
@@ -91,6 +112,7 @@ export function editLoop(s: Loop, op: string, arg: string, t: number, idle: bool
       mission,
       goal: s.goal && checks ? { mode: s.goal.mode, checks } : undefined,
       checkpoint: "",
+      workTimes: [],
       repeats: 0,
     };
   }
@@ -104,6 +126,7 @@ export function editLoop(s: Loop, op: string, arg: string, t: number, idle: bool
     deadline,
     zone: target?.zone ?? s.zone,
     drained: false,
+    earlyDrain: false,
     reserve: s.explicitReserve || windowFor(deadline - t),
     originalExpression: extend ? s.originalExpression : `${op} ${arg}`,
     durationMs: extend ? s.durationMs + (deadline - s.deadline) : Math.round(deadline - t),

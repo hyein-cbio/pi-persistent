@@ -49,6 +49,15 @@ export function recover(records: Iterable<Snapshot>) {
     const loop = structuredClone(
       Object.assign({}, ...chain.reverse().map((r) => r.loop)),
     ) as Loop & { policy?: Policy };
+    // Older journals have no window baseline or admission samples.
+    loop.windows ??= [{ started: null, attempts: 0, tokens: 0, spent: 0 }];
+    loop.earlyDrain ??= false;
+    loop.workTimes ??= [];
+    loop.lastTokens ??= 0;
+    loop.lastCost ??= 0;
+    loop.uncertain ??= false;
+    loop.cancellation ??= "";
+    loop.preflight ??= false;
     if (!row.v) {
       delete loop.policy;
       if (loop.goal) loop.mission = loop.mission.split(/\s+::(?=\s|$)/)[0].trim();

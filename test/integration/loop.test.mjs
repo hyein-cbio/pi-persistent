@@ -86,12 +86,14 @@ test("a saved session reloads paused and resumes with its checkpoint", { timeout
 });
 
 test("deadline cancels the owned turn but leaves Pi usable", { timeout: 15000 }, async (t) => {
-  const { client, events, waitForEvent } = await run(t, "slowtest/slow");
+  const { client, events, waitForEvent, notice } = await run(t, "slowtest/slow");
   await client.prompt("/persistent for 1s slow mission");
   await waitForEvent("cancelled turn", (e) => e.type === "agent_end");
   assert.ok(events.some((e) => e.method === "notify" && e.message?.includes("stopped deadline")));
   assert.ok(events.some((e) => e.type === "message_end" && e.message.stopReason === "aborted"));
   assert.equal(events.filter((e) => e.type === "agent_start").length, 1);
   assert.equal((await client.getState()).isStreaming, false);
+  await client.prompt("/persistent status");
+  assert.match((await notice("Pi settled after cancellation")).message, /effects uncertain/);
   assert.equal((await client.newSession()).cancelled, false);
 });
