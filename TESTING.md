@@ -33,6 +33,16 @@ Use Node 22.18+ or a newer LTS with native TypeScript stripping. The install com
 - Keep suite-specific helpers alongside the tests. Use `test/shared/` for dependency-free fixtures that affect both suites.
 - For a new suite, add a target and its inputs to `project.json`, update `NX_TARGETS` and the image upload list in `ci/modal_ci.py` as needed, and add selection cases in `ci/nx/affected.test.mjs`.
 
+The v0.1.0 recovery fixture contains custom journal entries written by the v0.1.0 controller with a mocked Pi host. The unit test selects the last full snapshot and the later delta leaf from the same fixture. Regeneration is manual and uses a detached worktree at the release tag:
+
+```sh
+git worktree add --detach ../pi-persistent-v0.1.0 v0.1.0
+mkdir -p ../pi-persistent-v0.1.0/test/unit/fixtures
+cp test/unit/extension-harness.mjs ../pi-persistent-v0.1.0/test/unit/
+cp test/unit/fixtures/generate-v0.1.0.mjs ../pi-persistent-v0.1.0/test/unit/fixtures/
+node ../pi-persistent-v0.1.0/test/unit/fixtures/generate-v0.1.0.mjs test/unit/fixtures/v0.1.0.jsonl
+```
+
 ## GitHub Actions → Modal
 
 Configure `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` as Actions secrets. **Nx CI on Modal** skips jobs in forks themselves. PRs from forks into upstream run the same Nx targets on a GitHub-hosted runner without Modal secrets or remote dispatch. Keep GitHub’s default restrictions on fork PR secrets and write permissions enabled. Only trusted contributors should have branch write access: same-repository PRs run the dispatcher with Modal credentials.
