@@ -43,6 +43,7 @@ export default function controller(
   let pending: Request | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false,
     rotating = false,
+    dialogs = 0,
     held = false,
     lastStatus: string | undefined;
 
@@ -84,6 +85,7 @@ export default function controller(
     streaming = undefined;
     cancelling = undefined;
     command = undefined;
+    dialogs = 0;
     busy(false);
     store.reset();
   }
@@ -194,7 +196,8 @@ export default function controller(
     if (stage === "work" && s.wake > t)
       return schedule(Math.min(s.wake - t, s.deadline ? s.deadline - s.reserve - t : Infinity));
     if (stage === "drain" && s.drained) return schedule(s.deadline - s.reserve / 3 - t);
-    if (!ctx.isIdle() || ctx.hasPendingMessages()) return halt("other work pending", true);
+    // Keep the original wake time. A missed slot needs just one dispatch once idle.
+    if (dialogs || !ctx.isIdle() || ctx.hasPendingMessages()) return schedule(1000);
     if (!ctx.model) return halt("select a model first", true);
     const overrun = preflight(s);
     if (overrun) return halt(overrun, true);
@@ -233,26 +236,42 @@ export default function controller(
     closed = true;
     reset();
   });
+  // A queued prompt can join an existing run before agent_settled. Release ownership
+  // at delivery, not enqueue, so the user's reply never inherits our limits or tools.
+  function yieldToUser() {
+    if (!flight || !loop) return;
+    if (flight.confirmed && flight.finish === "stop") return settleFlight(false);
+    account();
+    // An interrupted step keeps its attempt and uncertainty, not staged evidence.
+    flight = undefined;
+    if (loop.reason) return halt(loop.reason, true);
+    safeSave();
+    schedule();
+  }
   pi.on("input", (event) => {
     pending = undefined;
-    if (loop?.state !== "running") return;
+    if (loop?.state !== "running" || event.source !== "extension") return;
     if (flight && event.streamingBehavior) loop.reason = "input queued";
-    else halt(event.source === "extension" ? "another extension" : "user input", true);
+    else halt("another extension", true);
   });
   pi.on("message_start", ({ message }) => {
     if (message.role === "assistant") streaming = flight?.confirmed ? loop : undefined;
-    if (flight && message.role === "user") halt("user input", true);
+    if (message.role === "user") yieldToUser();
     if (flight?.finish === "stop" && message.role === "custom" && message.customType !== key)
       halt("another extension", true);
   });
   pi.on("ui_prompt_start", () => {
-    if (loop?.state !== "running") return;
-    if (!flight?.confirmed) return halt("waiting for user approval", true);
+    dialogs++;
+    if (loop?.state !== "running" || !flight?.confirmed) return;
     loop.reason = "waiting for user approval";
     safeSave();
   });
+  pi.on("ui_prompt_end", () => {
+    dialogs = Math.max(0, dialogs - 1);
+  });
   pi.on("before_agent_start", (event, c) => {
-    if (event.messageType !== "custom" || event.message.customType !== key) {
+    if (event.messageType === "user") return yieldToUser();
+    if (event.message.customType !== key) {
       if (loop?.state === "running") halt("another prompt started", true);
       return;
     }
@@ -330,14 +349,18 @@ export default function controller(
       pi.sendUserMessage(`/persistent --approved ${pending.id}`, { expandPromptTemplates: true });
       return;
     }
+    if (!flight) return schedule();
+    settleFlight(event.aborted);
+  });
+  function settleFlight(aborted: boolean) {
     const s = loop,
       t = now();
-    if (!flight?.confirmed || !s || guard(s, t, "settle", event.aborted)) return;
-    if (!event.aborted && !s.reason && flight.finish === "stop") {
+    if (!flight?.confirmed || !s || guard(s, t, "settle", aborted)) return;
+    if (!aborted && !s.reason && flight.finish === "stop") {
       // Cleanup cannot establish that side effects from interrupted work were reconciled.
       s.uncertain = !!flight.verifyPrior && (flight.stage !== "work" || /\[PAUSE\]$/.test(flight.text));
     }
-    const result = finishStep(s, flight, t, event.aborted);
+    const result = finishStep(s, flight, t, aborted);
     flight = undefined;
     if (result) return halt(result.reason, result.kind === "pause");
     try {
@@ -346,7 +369,7 @@ export default function controller(
     } catch (error) {
       halt(String(error), true);
     }
-  });
+  }
 
   // Publish edits only after persistence. Preserve identity for late usage after pause.
   function commit(next: Loop | undefined, nextPolicy = policy, replace = false) {

@@ -439,15 +439,71 @@ test("rollback across reload cannot recover spent time", async (t) => {
   assert.equal(h.aborts(), 1);
 });
 
-test("user takeover releases goal hold, never aborts the user turn", async (t) => {
+test("side chat preserves the wake and coalesces missed work without charging usage", async (t) => {
+  const h = harness(t);
+  await h.cmd("3 --delay 10m task");
+  h.tick(0);
+  h.settle("baseline");
+  const saved = h.state();
+  h.tick(120000);
+  h.emit("input", { source: "interactive" });
+  h.emit("before_agent_start", { messageType: "user", prompt: "unrelated" });
+  h.emit("message_start", { message: { role: "user" } });
+  assert.equal(h.emit("context", { messages: [] }), undefined);
+  h.emit("message_start", { message: { role: "assistant" } });
+  h.ctx.isIdle = () => false;
+  h.tick(1800000);
+  h.settle("unrelated reply", "stop", { tokens: 500, cost: 10 });
+  h.ctx.isIdle = () => true;
+  h.ctx.hasPendingMessages = () => true;
+  h.tick(0);
+  h.ctx.hasPendingMessages = () => false;
+  h.emit("ui_prompt_start");
+  h.tick(1000);
+  assert.deepEqual(h.state(), saved);
+  assert.equal(h.markers.length, 1);
+  h.emit("ui_prompt_end");
+  h.tick(1000);
+  assert.equal(h.markers.length, 2);
+  h.settle("next");
+  h.tick(0);
+  assert.equal(h.markers.length, 2);
+  assert.deepEqual(h.busy, [1]);
+});
+
+test("steering yields ownership without aborting the user at the deadline", async (t) => {
   const h = harness(t);
   await h.cmd("for 5s task");
   h.tick(0);
-  h.emit("input", { source: "interactive" });
+  h.emit("input", { source: "interactive", streamingBehavior: "steer" });
+  h.emit("message_start", { message: { role: "user" } });
+  assert.equal(h.state().state, "running");
+  assert.equal(h.state().uncertain, true);
+  assert.equal(h.emit("context", { messages: [] }), undefined);
   h.tick(10000);
   assert.equal(h.aborts(), 0);
-  assert.equal(h.state().state, "paused");
+  assert.equal(h.state().reason, "deadline");
   assert.deepEqual(h.busy, [1, 0]);
+});
+
+test("queued follow-up preserves the completed automatic reply and its delay", async (t) => {
+  const h = harness(t);
+  await h.cmd("2 --delay 10s task");
+  h.tick(0);
+  h.emit("input", { source: "interactive", streamingBehavior: "followUp" });
+  h.emit("message_end", { message: {
+    role: "assistant", content: [{ type: "text", text: "owned" }], stopReason: "stop",
+    usage: { totalTokens: 5, cost: { total: 0.1 } },
+  } });
+  h.emit("message_start", { message: { role: "user" } });
+  h.tick(5000);
+  h.settle("side chat");
+  assert.equal(h.state().checkpoint, "owned");
+  assert.equal(h.state().usedTokens, 5);
+  h.tick(4999);
+  assert.equal(h.markers.length, 1);
+  h.tick(1);
+  assert.equal(h.markers.length, 2);
 });
 
 test("error retries use bounded exponential backoff", async (t) => {
@@ -779,6 +835,7 @@ test("disk errors during event saves do not throw, late usage accounts after hal
       },
     }),
   );
+  h.emit("ui_prompt_end");
   // Benign custom message after toolUse does not halt the loop.
   h.emit("message_start", { message: { role: "custom", customType: "other:note" } });
   assert.equal(h.state().state, "running");

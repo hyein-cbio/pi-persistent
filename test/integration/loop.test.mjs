@@ -48,6 +48,21 @@ test(
   },
 );
 
+test("real Pi answers side chat and resumes without a manual command", { timeout: 15000 }, async (t) => {
+  const { client, events, waitForEvent, notice } = await run(t);
+  await client.prompt("/persistent 2 --delay 2s offline test");
+  await waitForEvent("first step", (e) => e.type === "agent_settled");
+  await client.prompt("unrelated question");
+  await notice("stopped iteration limit");
+  const replies = (await client.getMessages()).filter((m) => m.role === "assistant");
+  const missions = replies.map((m) => {
+    const text = m.content[0].text;
+    return JSON.parse(text.slice(text.indexOf("{"))).mission;
+  });
+  assert.deepEqual(missions, [1, 0, 1]);
+  assert.ok(!events.some((e) => e.message?.includes?.("paused user input")));
+});
+
 for (const fresh of [false, true]) {
   test("real Pi injects one current mission, fresh=" + fresh, { timeout: 20000 }, async (t) => {
     const { client, initial, notice } = await run(t);
