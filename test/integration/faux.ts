@@ -1,6 +1,7 @@
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 export default function faux(pi) {
+  registerInterventionProvider(pi);
   const provider = createFauxCore({
     provider: "looptest",
     api: "looptest",
@@ -83,5 +84,76 @@ export default function faux(pi) {
     api: provider.api,
     models: provider.models,
     streamSimple: provider.streamSimple,
+  });
+}
+
+function registerInterventionProvider(pi) {
+  const provider = createFauxCore({
+    provider: "intervention",
+    api: "intervention",
+    models: [{ id: "steering" }, { id: "follow-up" }],
+  });
+  let ui, release;
+  pi.on("session_start", (_, ctx) => { ui = ctx.ui; });
+  pi.registerCommand("release-faux", {
+    handler: async () => {
+      if (!release) throw Error("No held faux response");
+      const resume = release;
+      release = undefined;
+      resume();
+    },
+  });
+  function hold(label, respond) {
+    return async (context) => {
+      const gate = Promise.withResolvers();
+      release = gate.resolve;
+      ui.notify("Faux awaiting release: " + label);
+      await gate.promise;
+      return respond(context);
+    };
+  }
+  const reply = (label) => (context) => {
+    const text = JSON.stringify(context.messages);
+    return fauxAssistantMessage(label + " " + JSON.stringify({
+      mission: text.includes("Persistent mission: intervention test"),
+      verifyPrior: text.includes("A previous iteration was interrupted or failed"),
+    }));
+  };
+  const steering = [
+    reply("baseline checkpoint"),
+    hold("automatic steering", () => fauxAssistantMessage([
+      fauxToolCall("persistent_goal", { criterion: 1, evidence: "tentative evidence" }),
+    ], { stopReason: "toolUse" })),
+    hold("steering reply", reply("steering reply")),
+    reply("resumed checkpoint"),
+  ];
+  const followUp = [
+    hold("automatic follow-up", reply("first checkpoint")),
+    hold("first follow-up reply", reply("first follow-up reply")),
+    reply("second follow-up reply"),
+    reply("resumed checkpoint"),
+  ];
+  let scripted = false;
+  pi.registerProvider("intervention", {
+    baseUrl: "https://invalid.invalid",
+    apiKey: "fake",
+    api: provider.api,
+    models: provider.models,
+    streamSimple(model, context, options) {
+      if (!scripted) {
+        provider.setResponses(model.id === "steering" ? steering : followUp);
+        scripted = true;
+      }
+      const stream = provider.streamSimple(model, context, options);
+      const result = stream.result.bind(stream);
+      // Faux supplies token counts with zero cost. Give each completed response
+      // a nonzero cost so accidental chat billing is observable in the journal.
+      stream.result = async () => {
+        const message = await result();
+        message.usage.cost = { input: 0, output: 0.01, cacheRead: 0, cacheWrite: 0, total: 0.01 };
+        return message;
+      };
+      return stream;
+    },
   });
 }

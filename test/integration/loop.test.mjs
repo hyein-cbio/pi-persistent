@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { recover } from "../../extensions/lib/state.ts";
 import { startPi } from "./pi.mjs";
 
 const fake = fileURLToPath(new URL("./faux.ts", import.meta.url));
@@ -61,6 +63,142 @@ test("real Pi answers side chat and resumes without a manual command", { timeout
   });
   assert.deepEqual(missions, [1, 0, 1]);
   assert.ok(!events.some((e) => e.message?.includes?.("paused user input")));
+});
+
+async function journalRows(sessionFile) {
+  return (await readFile(sessionFile, "utf8")).trim().split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "custom" && entry.customType === "pi-persistent:v1")
+    .map((entry) => entry.data);
+}
+
+function messageText(message) {
+  return message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+}
+
+function assertReply(message, label, mission, verifyPrior = false) {
+  assert.equal(message.stopReason, "stop");
+  assert.equal(messageText(message), label + " " + JSON.stringify({ mission, verifyPrior }));
+}
+
+function assertAccounting(state, owned, chat) {
+  for (const reply of [...owned, ...chat]) {
+    assert.ok(reply.usage.totalTokens > 0);
+    assert.equal(reply.usage.cost.total, 0.01);
+  }
+  assert.equal(state.usedTokens, owned.reduce((total, reply) => total + reply.usage.totalTokens, 0));
+  assert.equal(state.spent, owned.length / 100);
+}
+
+function assertDispatches(messages, expected) {
+  const markers = messages.filter((message) => message.customType === "pi-persistent:v1");
+  assert.deepEqual(markers.map((marker) => marker.content), expected);
+  assert.ok(markers.every((marker) => typeof marker.details.dispatchId === "string"));
+  assert.equal(new Set(markers.map((marker) => marker.details.dispatchId)).size, expected.length);
+}
+
+for (const untilDeadline of [false, true]) {
+  const scenario = untilDeadline ? "protects the user reply at the deadline" : "resumes with the verification warning";
+  test(`real Pi steering ${scenario}`, { timeout: 20000 }, async (t) => {
+    const { client, initial, events, waitForEvent, notice } = await run(t, "intervention/steering");
+    const state = async () => recover((await journalRows(initial.sessionFile)).reverse()).loop;
+    const limit = untilDeadline ? "for 5s --max 3" : "3";
+    await client.prompt(`/persistent goal ${limit} intervention test :: verify result`);
+    await notice("Faux awaiting release: automatic steering");
+    assert.equal(await client.steer("Steer to an unrelated question"), "queued");
+    assert.equal((await state()).attempts, 2);
+    await client.prompt("/release-faux");
+    await notice("Faux awaiting release: steering reply");
+
+    const staged = events.findIndex((e) => e.type === "tool_execution_end" && e.toolName === "persistent_goal");
+    const delivered = events.findIndex((e) => e.type === "message_start" && e.message.role === "user");
+    assert.ok(staged >= 0 && staged < delivered);
+    assert.equal(events[staged].isError, false);
+    assert.match(JSON.stringify(events[staged].result), /Pending until this turn finishes successfully.*tentative evidence/s);
+    const yielded = await state();
+    assert.equal(yielded.state, "running");
+    assert.equal(yielded.attempts, 2);
+    assert.equal(yielded.uncertain, true);
+    assert.equal(yielded.goal.checks[0].evidence, undefined);
+    assert.match(yielded.checkpoint, /^baseline checkpoint /);
+    assertDispatches(await client.getMessages(), ["Persistent work #1", "Persistent work #2"]);
+
+    if (untilDeadline) {
+      assert.match((await notice("stopped deadline")).message, /effects uncertain/);
+      assert.equal((await client.getState()).isStreaming, true);
+    }
+    await client.prompt("/release-faux");
+    if (untilDeadline) await waitForEvent("steered reply settled", (e) => e.type === "agent_settled");
+    else {
+      await notice("stopped iteration limit");
+      await waitForEvent("resumed step settled", (e) => e.type === "agent_settled");
+    }
+
+    const messages = await client.getMessages();
+    const [baseline, interrupted, user, ...resumed] = messages.filter((m) => m.role === "assistant");
+    assertReply(baseline, "baseline checkpoint", true);
+    assert.equal(interrupted.stopReason, "toolUse");
+    assertReply(user, "steering reply", false);
+    assert.equal(resumed.length, untilDeadline ? 0 : 1);
+    if (!untilDeadline) assertReply(resumed[0], "resumed checkpoint", true, true);
+    const final = await state();
+    assertAccounting(final, [baseline, interrupted, ...resumed], [user]);
+    assert.equal(final.reason, untilDeadline ? "deadline" : "iteration limit");
+    assert.equal(final.uncertain, untilDeadline);
+    assert.equal(final.cancellation, "");
+    assert.equal(final.goal.checks[0].evidence, undefined);
+    assert.equal(final.checkpoint, messageText(untilDeadline ? baseline : resumed[0]));
+    if (untilDeadline) assert.equal(final.elapsed, yielded.elapsed);
+    const expected = ["Persistent work #1", "Persistent work #2"];
+    if (!untilDeadline) expected.push("Persistent work #3");
+    assertDispatches(messages, expected);
+  });
+}
+
+test("real Pi drains queued follow-ups before dispatching overdue work once", { timeout: 20000 }, async (t) => {
+  const { client, initial, events, notice, waitForEvent } = await run(t, "intervention/follow-up");
+  await client.prompt("/persistent 2 --delay 1s intervention test");
+  await notice("Faux awaiting release: automatic follow-up");
+  assert.equal(await client.followUp("First unrelated question"), "queued");
+  assert.equal(await client.followUp("Second unrelated question"), "queued");
+  await client.prompt("/release-faux");
+  await notice("Faux awaiting release: first follow-up reply");
+
+  const saved = recover((await journalRows(initial.sessionFile)).reverse()).loop;
+  assert.equal(saved.attempts, 1);
+  assert.equal(saved.uncertain, false);
+  const first = (await client.getMessages()).find((m) => m.role === "assistant");
+  assertReply(first, "first checkpoint", true);
+  assertAccounting(saved, [first], []);
+  assert.equal(saved.checkpoint, messageText(first));
+  assert.ok(saved.wake > 0);
+  await waitForEvent("scheduled wake during the first follow-up", (e) =>
+    e.method === "setStatus" && e.statusText?.includes("running work · #1/2") && !e.statusText.includes("wait "),
+  );
+  assert.deepEqual(recover((await journalRows(initial.sessionFile)).reverse()).loop, saved);
+  assertDispatches(await client.getMessages(), ["Persistent work #1"]);
+
+  await client.prompt("/release-faux");
+  await notice("stopped iteration limit");
+  await waitForEvent("resumed step settled", (e) => e.type === "agent_settled");
+  const messages = await client.getMessages();
+  assert.deepEqual(messages.filter((m) => m.role === "user").map(messageText), [
+    "First unrelated question", "Second unrelated question",
+  ]);
+  const replies = messages.filter((m) => m.role === "assistant");
+  assert.equal(replies.length, 4);
+  const [, firstChat, secondChat, resumed] = replies;
+  assertReply(firstChat, "first follow-up reply", false);
+  assertReply(secondChat, "second follow-up reply", false);
+  assertReply(resumed, "resumed checkpoint", true);
+  const rows = await journalRows(initial.sessionFile);
+  assert.ok(rows.find((row) => row.loop?.attempts === 2).checkedAt >= saved.wake);
+  const final = recover(rows.reverse()).loop;
+  assertAccounting(final, [first, resumed], [firstChat, secondChat]);
+  assert.equal(final.checkpoint, messageText(resumed));
+  assert.equal(final.uncertain, false);
+  assertDispatches(messages, ["Persistent work #1", "Persistent work #2"]);
+  assert.equal(events.filter((event) => event.type === "agent_start").length, 2);
 });
 
 for (const fresh of [false, true]) {
