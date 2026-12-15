@@ -30,7 +30,7 @@ for (const confirmed of [false, true]) {
     await waitForEvent("scheduling turn", (e) => e.type === "agent_settled");
     if (confirmed) await notice("stopped iteration limit");
     assert.equal(
-      (await client.getMessages()).filter((m) => m.customType === "pi-persistent:v1").length,
+      (await client.getMessages()).filter((m) => m.customType === "pi-persistent").length,
       Number(confirmed),
     );
     assert.equal(events.filter((e) => e.type === "agent_start").length, confirmed ? 2 : 1);
@@ -91,7 +91,7 @@ function assertAccounting(state, owned, chat) {
 }
 
 function assertDispatches(messages, expected) {
-  const markers = messages.filter((message) => message.customType === "pi-persistent:v1");
+  const markers = messages.filter((message) => message.customType === "pi-persistent");
   assert.deepEqual(markers.map((marker) => marker.content), expected);
   assert.ok(markers.every((marker) => typeof marker.details.dispatchId === "string"));
   assert.equal(new Set(markers.map((marker) => marker.details.dispatchId)).size, expected.length);
@@ -209,7 +209,7 @@ for (const fresh of [false, true]) {
     await notice("stopped iteration limit");
     assert.equal((await client.getState()).sessionId !== initial.sessionId, fresh);
     const messages = await client.getMessages();
-    const markers = messages.filter((m) => m.customType === "pi-persistent:v1");
+    const markers = messages.filter((m) => m.customType === "pi-persistent");
     assert.equal(markers.length, fresh ? 1 : 2);
     assert.ok(markers.every((m) => m.content.length < 50));
     const response = messages

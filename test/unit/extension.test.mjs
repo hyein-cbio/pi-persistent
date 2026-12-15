@@ -9,7 +9,7 @@ test("a long same-session loop preserves tool ordering and only one current miss
   const h = harness(t);
   await h.cmd("rule add RULE_A");
   await h.cmd("20 ORIGINAL");
-  const transcript = [];
+  const transcript = [{ role: "custom", customType: "pi-persistent:v1", content: "Persistent work #1" }];
   for (let i = 0; i < 15; i++) {
     h.tick(0);
     transcript.push(h.markers.at(-1));

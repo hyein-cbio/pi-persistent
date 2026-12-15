@@ -244,6 +244,12 @@ export function assistantText(m: Extract<AgentMessage, { role: "assistant" }>) {
     .trim();
 }
 
+// Pi displays the message type as the label. Older markers used the versioned journal key.
+export const markerType = "pi-persistent";
+export function isMarker(type: string, key: string) {
+  return type === markerType || type === key;
+}
+
 // Persistent messages are just dispatch markers. Replace the latest in-place so the
 // instructions never separate a tool call from its result or accumulate in history.
 export function modelContext(messages: AgentMessage[], key: string, s: Loop, f: Flight, policy: Policy, t: number) {
@@ -252,7 +258,7 @@ export function modelContext(messages: AgentMessage[], key: string, s: Loop, f: 
   let insert = -1,
     needCheckpoint = !!s.checkpoint;
   for (const m of messages) {
-    if (m.role === "custom" && m.customType === key) {
+    if (m.role === "custom" && isMarker(m.customType, key)) {
       insert = keep.length;
       continue;
     }

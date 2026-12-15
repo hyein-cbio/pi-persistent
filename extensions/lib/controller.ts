@@ -10,6 +10,8 @@ import {
   createLoop,
   evaluate,
   finishStep,
+  isMarker,
+  markerType,
   modelContext,
   normalize,
   phase,
@@ -219,7 +221,7 @@ export default function controller(
     };
     pi.sendMessage(
       {
-        customType: key,
+        customType: markerType,
         details: { dispatchId: id },
         content: `Persistent ${stage} #${s.attempts + 1}`,
         display: true,
@@ -257,7 +259,7 @@ export default function controller(
   pi.on("message_start", ({ message }) => {
     if (message.role === "assistant") streaming = flight?.confirmed ? loop : undefined;
     if (message.role === "user") yieldToUser();
-    if (flight?.finish === "stop" && message.role === "custom" && message.customType !== key)
+    if (flight?.finish === "stop" && message.role === "custom" && !isMarker(message.customType, key))
       halt("another extension", true);
   });
   pi.on("ui_prompt_start", () => {
@@ -271,7 +273,7 @@ export default function controller(
   });
   pi.on("before_agent_start", (event, c) => {
     if (event.messageType === "user") return yieldToUser();
-    if (event.message.customType !== key) {
+    if (!isMarker(event.message.customType, key)) {
       if (loop?.state === "running") halt("another prompt started", true);
       return;
     }
